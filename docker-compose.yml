@@ -157,6 +157,10 @@ services:
                           # plain BSD-syslog UDP sender doesn't do, so real packets
                           # were silently dropped. This is a minimal direct
                           # UDP -> Loki push forwarder instead.
+    environment:
+      # Curated events (config changes, admin sessions, link and system events)
+      # are classified here and written to router_events -- see migration 030.
+      DATABASE_URL: postgresql://qoe:${DB_PASSWORD:-changeme}@timescaledb:5432/qoe
     depends_on:
       - loki
     restart: unless-stopped
