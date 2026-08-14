@@ -363,7 +363,36 @@ def detect_capacity(conn, now, since, gaps):
 # --- persistence -------------------------------------------------------------
 
 def upsert(conn, inc):
+    """Extend an already-open incident rather than starting a new one.
+
+    Without this a condition that outlives the lookback window generates a new
+    incident on EVERY pass: the detected run can only begin at the oldest
+    bucket still in the window, and that boundary slides forward each time. One
+    customer's permanently-full DHCP pool had produced 103 rows -- the same
+    problem, listed 103 times, all still open.
+
+    Matching an open incident with the same (customer, kind, router) and an
+    earlier-or-equal start also closes it correctly: when the condition finally
+    clears, the run comes back with an ended_at and lands on that same row,
+    preserving the true original start instead of the window edge.
+    """
     cur = conn.cursor()
+    cur.execute("""
+        SELECT id FROM incidents
+        WHERE customer_id = %(customer_id)s AND kind = %(kind)s
+          AND router_id IS NOT DISTINCT FROM %(router_id)s
+          AND ended_at IS NULL AND started_at <= %(started_at)s
+        ORDER BY started_at LIMIT 1
+    """, inc)
+    open_row = cur.fetchone()
+    if open_row:
+        cur.execute("""
+            UPDATE incidents SET ended_at = %(ended_at)s, detail = %(detail)s,
+                                 monitoring_gap = %(monitoring_gap)s, updated_at = now()
+            WHERE id = %(id)s
+        """, {**inc, "detail": json.dumps(inc["detail"]), "id": open_row["id"]})
+        return False       # continuation, not a new incident
+
     cur.execute("""
         INSERT INTO incidents (customer_id, router_id, kind, severity,
                                started_at, ended_at, detail, monitoring_gap)
@@ -388,6 +417,9 @@ def run_once(conn):
              + detect_uplink_down(conn, now, since, gaps)
              + detect_aps_offline(conn, now, since, gaps)
              + detect_capacity(conn, now, since, gaps))
+    # Ascending: a run that ended must close the open row before a later run
+    # is allowed to open a new one, or a flapping condition leaves an orphan.
+    found.sort(key=lambda i: i["started_at"])
     new = sum(1 for inc in found if upsert(conn, inc))
     conn.commit()
     open_now = q(conn, "SELECT count(*) AS n FROM incidents WHERE ended_at IS NULL")[0]["n"]
