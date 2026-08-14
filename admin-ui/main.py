@@ -36,7 +36,10 @@ import difflib
 import hashlib
 import hmac
 import html
+import gzip
+import io
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -50,7 +53,8 @@ from datetime import date, datetime, timedelta, timezone
 import psycopg2
 import psycopg2.extras
 from fastapi import FastAPI, File, Form, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (JSONResponse, PlainTextResponse, RedirectResponse,
+                               Response, StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -329,6 +333,7 @@ PORTAL_SECTIONS = [
     {"id": "wireless", "title_en": "Wireless",          "title_id": "Nirkabel"},
     {"id": "traffic",  "title_en": "Traffic Insights",  "title_id": "Analisis Trafik"},
     {"id": "health",   "title_en": "Health & Capacity", "title_id": "Kesehatan & Kapasitas"},
+    {"id": "logs",     "title_en": "Router Logs",      "title_id": "Log Router"},
     {"id": "inventory","title_en": "Inventory",         "title_id": "Inventaris"},
     {"id": "service",  "title_en": "Service",           "title_id": "Layanan"},
 ]
@@ -533,6 +538,155 @@ def portal_abuse(customer_id, start, end):
              "first_seen": r["first_seen"], "last_seen": r["last_seen"],
              "conn_rate": r["peak_conn_rate"], "pps": r["peak_pps"],
              "syn_ratio": r["syn_ratio"]} for r in rows]
+
+
+# --- Router logs -------------------------------------------------------------
+# RouterOS syslog reaches Loki via syslog-forwarder, labelled host=<identity>.
+# Categories are an ALLOW-LIST: a RouterOS log topic we have not thought about
+# is not exposed by default. Measured over 24h the raw stream is ~363k lines
+# fleet-wide (71.8k on the busiest router), 78.6% of it info/debug and 23.7%
+# DHCP churn -- so the point of this is what we leave OUT.
+LOKI_URL = os.environ.get("LOKI_URL", "http://loki:3100")
+
+# Subscriber PPPoE auth failures are ~95% of all error-level lines (74k/day)
+# and are somebody typing their password wrong, not a service fault. Excluded
+# from every category.
+LOG_GLOBAL_EXCLUDE = "!~ `authentication failed`"
+
+# Every string below is BACKTICK (raw) quoted. LogQL double-quoted strings
+# process Go escape sequences, so a re.escape()d router name -- which contains
+# \. and \- -- is an invalid escape and Loki answers 400 Bad Request.
+LOG_CATEGORIES = {
+    "config": {
+        "en": "Configuration changes", "id": "Perubahan konfigurasi",
+        "sel": "", "filter": "|~ `(added|removed|changed|scheduled|disabled|enabled|reset|moved) by`",
+    },
+    "sessions": {
+        "en": "Administrator sessions", "id": "Sesi administrator",
+        "sel": "", "filter": "|~ `(user \\S+ logged (in|out) from|login failure for user)`",
+    },
+    "connectivity": {
+        "en": "Connectivity events", "id": "Peristiwa koneksi",
+        "sel": "", "filter": "|~ `link (up|down)`",
+    },
+    "system": {
+        "en": "System events", "id": "Peristiwa sistem",
+        "sel": "", "filter": "|~ `(reboot|upgrade|firmware|watchdog|out of memory)`",
+    },
+    "errors": {
+        "en": "Errors & warnings", "id": "Kesalahan & peringatan",
+        "sel": ', level=~"critical|error|warning"', "filter": "",
+    },
+}
+
+
+def _log_expr(customer_id, category, search):
+    """LogQL for one category, scoped to this customer's routers. Shared by the
+    panel and the download endpoint so the two cannot drift."""
+    hosts = _log_hosts(customer_id)
+    if not hosts:
+        return None
+    cat = LOG_CATEGORIES.get(category) or LOG_CATEGORIES["config"]
+    host_re = "|".join(re.escape(h) for h in hosts)
+    expr = f'{{job="mikrotik_syslog", host=~`{host_re}`{cat["sel"]}}}'
+    if cat["filter"]:
+        expr += " " + cat["filter"]
+    expr += " " + LOG_GLOBAL_EXCLUDE
+    if search:
+        # Literal substring; backticks stripped so it cannot close the string.
+        expr += " |= `" + search[:120].replace("`", "") + "`"
+    return expr
+
+
+def _log_hosts(customer_id):
+    """Loki host labels for this customer's routers, regex-escaped.
+
+    identity_name goes straight into a LogQL regex, so this is the injection
+    surface: escape every name and build a closed alternation of only this
+    customer's hosts.
+    """
+    rows = _pg_rows(
+        "SELECT identity_name FROM routers WHERE customer_id = %s AND identity_name <> ''",
+        (customer_id,))
+    return [r["identity_name"] for r in rows]
+
+
+def _loki_query(expr, start, end, limit=1000):
+    params = urllib.parse.urlencode({
+        "query": expr,
+        "start": int(start.timestamp() * 1_000_000_000),
+        "end": int(end.timestamp() * 1_000_000_000),
+        "limit": limit,
+        "direction": "backward",
+    })
+    req = urllib.request.Request(f"{LOKI_URL}/loki/api/v1/query_range?{params}")
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        return json.loads(resp.read().decode())
+
+
+_SESSION_RE = re.compile(r"user (\S+) logged (in|out) from (\S+) via (\S+)")
+# Each line arrives as BSD syslog: "Aug 14 13:56:55 <host> <message>". The
+# timestamp and host are already columns of their own, so carrying them inside
+# the message repeats them in the table and doubles them in the download.
+_SYSLOG_PREFIX_RE = re.compile(r"^\w{3}\s+\d+\s+[\d:]+\s+\S+\s+")
+
+
+def _strip_syslog_prefix(line):
+    return _SYSLOG_PREFIX_RE.sub("", line).strip()
+
+
+def _collapse_sessions(entries):
+    """Fold a repeating API login/logout into one row.
+
+    One account logged in and out via the API 106 times in a 134-line sample;
+    left alone it buries the winbox sessions, which are the human ones that
+    precede config changes.
+    """
+    out = []
+    for e in entries:
+        m = _SESSION_RE.search(e["message"])
+        key = (e["host"], m.group(1), m.group(4)) if m else None
+        if key and out and out[-1].get("_key") == key:
+            out[-1]["repeats"] += 1
+            out[-1]["ts"] = e["ts"]        # keep the earliest, we walk backwards
+            continue
+        e = dict(e, repeats=1)
+        e["_key"] = key
+        out.append(e)
+    for e in out:
+        e.pop("_key", None)
+    return out
+
+
+def portal_logs(customer_id, category, search, start, end, limit=500):
+    expr = _log_expr(customer_id, category, search)
+    if expr is None:
+        return {"entries": [], "categories": _log_category_list(), "hosts": 0}
+
+    try:
+        data = _loki_query(expr, start, end, limit)
+    except Exception as exc:
+        return {"entries": [], "error": str(exc)[:160], "categories": _log_category_list()}
+
+    entries = []
+    for stream in data.get("data", {}).get("result", []):
+        labels = stream.get("stream", {})
+        for ts, line in stream.get("values", []):
+            entries.append({
+                "ts": int(ts) // 1_000_000,          # ms
+                "host": labels.get("host", ""),
+                "level": labels.get("level", ""),
+                "message": _strip_syslog_prefix(line),
+            })
+    entries.sort(key=lambda e: e["ts"], reverse=True)
+    if category == "sessions":
+        entries = _collapse_sessions(entries)
+    return {"entries": entries, "categories": _log_category_list(),
+            "truncated": len(entries) >= limit}
+
+
+def _log_category_list():
+    return [{"id": k, "en": v["en"], "id_label": v["id"]} for k, v in LOG_CATEGORIES.items()]
 
 
 INCIDENT_LABELS = {
@@ -938,6 +1092,15 @@ def portal_panel_list(customer_id, start, end):
         panels.append({"id": "environment", "section": "health", "kind": "environment",
                        "title_en": "Hardware Health",
                        "title_id": "Kesehatan Perangkat Keras"})
+    if _log_hosts(customer_id):
+        panels.append({"id": "logs", "section": "logs", "kind": "logs",
+                       "title_en": "Router Logs", "title_id": "Log Router",
+                       "note_en": "Selected event types from your router. Routine noise "
+                                  "(address assignments, subscriber login retries) is filtered out. "
+                                  "Retained for 14 days.",
+                       "note_id": "Jenis peristiwa terpilih dari router Anda. Aktivitas rutin "
+                                  "(pemberian alamat, percobaan login pelanggan) disaring. "
+                                  "Disimpan selama 14 hari."})
     if has_inventory:
         panels.append({"id": "inventory", "section": "inventory", "kind": "inventory",
                        "title_en": "Equipment & Sites",
@@ -1273,6 +1436,74 @@ def portal_user_delete(request: Request, customer_id: int, user_id: int):
                 (user_id, customer_id))
     conn.commit(); conn.close()
     return RedirectResponse(f"/customers/{customer_id}", status_code=303)
+
+
+@app.get("/portal/api/logs")
+def portal_api_logs(request: Request, category: str = "config", q: str = "",
+                    range: str = PORTAL_RANGE_DEFAULT, as_: int = Query(None, alias="as")):
+    customer_id = portal_customer_id(request, as_)
+    _, start, end = _portal_window(range)
+    return JSONResponse(_jsonable(portal_logs(customer_id, category, q.strip(), start, end)))
+
+
+@app.get("/portal/logs/download")
+def portal_logs_download(request: Request, category: str = "config", q: str = "",
+                         hours: int = 24, as_: int = Query(None, alias="as")):
+    """Raw lines as .log.gz.
+
+    Capped at 24h per request: the busiest router emits ~72k lines/day (~9 MB
+    of text), which is fine to ship, but an unbounded 14-day fleet query is
+    not. Loki's own default max_entries_limit_per_query is 5000, so this pages
+    backwards through the window rather than asking for everything at once.
+    """
+    customer_id = portal_customer_id(request, as_)
+    hours = max(1, min(int(hours), 24))
+    end = datetime.now(WIB)
+    start = end - timedelta(hours=hours)
+
+    expr = _log_expr(customer_id, category, q.strip())
+    if expr is None:
+        return PlainTextResponse("No routers", status_code=404)
+
+    def stream():
+        buf = io.BytesIO()
+        gz = gzip.GzipFile(fileobj=buf, mode="wb")
+        cursor, pages, total = end, 0, 0
+        while pages < 200 and total < 200_000:      # hard safety stop
+            try:
+                data = _loki_query(expr, start, cursor, limit=1000)
+            except Exception:
+                break
+            rows = []
+            for st in data.get("data", {}).get("result", []):
+                h = st.get("stream", {}).get("host", "")
+                for ts, line in st.get("values", []):
+                    rows.append((int(ts), h, line))
+            if not rows:
+                break
+            rows.sort(reverse=True)
+            for ts, h, line in rows:
+                when = datetime.fromtimestamp(ts / 1e9, WIB).strftime("%Y-%m-%d %H:%M:%S")
+                gz.write(f"{when} {h} {_strip_syslog_prefix(line)}\n"
+                         .encode("utf-8", "replace"))
+            total += len(rows)
+            pages += 1
+            oldest = datetime.fromtimestamp(rows[-1][0] / 1e9, timezone.utc)
+            if oldest <= start:
+                break
+            cursor = oldest - timedelta(microseconds=1)
+            chunk = buf.getvalue()
+            if chunk:
+                yield chunk
+                buf.seek(0), buf.truncate(0)
+        gz.close()
+        yield buf.getvalue()
+
+    stamp = end.strftime("%Y%m%d-%H%M")
+    return StreamingResponse(
+        stream(), media_type="application/gzip",
+        headers={"Content-Disposition":
+                 f'attachment; filename="router-logs-{category}-{stamp}.log.gz"'})
 
 
 @app.get("/portal/topology/{file_id}")

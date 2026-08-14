@@ -612,6 +612,76 @@ function drawIncidents(body, d) {
   body.innerHTML = h;
 }
 
+// Router logs. Category tabs are an allow-list served by the API; the raw
+// stream is ~72k lines/day on the busiest router, so nothing here ever renders
+// unbounded -- the page shows a bounded slice and points at the download for
+// the rest.
+let logCat = "config", logSearch = "";
+
+function drawLogs(body, d) {
+  const cats = d.categories || [];
+  const tabs = cats.map(c =>
+    `<a href="#" data-logcat="${c.id}" class="${c.id === logCat ? "on" : ""}">${esc(c.en)}</a>`
+  ).join("");
+
+  let h = `<div class="range" style="margin-bottom:0.6rem;">${tabs}</div>
+    <div style="display:flex;gap:0.4rem;align-items:center;margin-bottom:0.8rem;flex-wrap:wrap;">
+      <input id="log-q" type="search" placeholder="Search text…" value="${esc(logSearch)}"
+             style="height:32px;padding:0 0.5rem;font-size:0.82rem;min-width:200px;flex:1;">
+      <button class="btn" id="log-go" type="button">Search</button>
+      <a class="btn" id="log-dl" href="#">Download 24h (.gz)</a>
+    </div>`;
+
+  if (d.error) {
+    h += `<div class="state">Logs unavailable right now.</div>`;
+    body.innerHTML = h; wireLogs(body); return;
+  }
+  const rows = d.entries || [];
+  if (!rows.length) {
+    h += '<div class="state">No matching log entries in this period.<br>' +
+         'Tidak ada catatan log yang cocok pada periode ini.</div>';
+    body.innerHTML = h; wireLogs(body); return;
+  }
+
+  h += '<div class="tscroll" style="max-height:520px;overflow-y:auto;"><table class="ptable">' +
+       '<thead><tr><th style="width:15%;">Time</th><th style="width:18%;">Router</th>' +
+       '<th>Event</th></tr></thead><tbody>';
+  for (const e of rows) {
+    const lvl = (e.level || "").toLowerCase();
+    const tint = lvl === "critical" || lvl === "error" ? "background:#fff5f5;"
+               : (lvl === "warning" ? "background:#fff8ec;" : "");
+    const rep = e.repeats > 1
+      ? ` <span class="chip" style="background:#dae3f4;color:#00639b;">×${e.repeats}</span>` : "";
+    h += `<tr style="${tint}"><td>${esc(new Date(e.ts).toLocaleString())}</td>` +
+         `<td style="overflow-wrap:anywhere;">${esc(e.host)}</td>` +
+         `<td style="overflow-wrap:anywhere;">${esc(e.message)}${rep}</td></tr>`;
+  }
+  h += "</tbody></table></div>";
+  if (d.truncated) {
+    h += `<p class="note">Showing the most recent ${rows.length} entries — narrow the
+          range or search, or download the full period.</p>`;
+  }
+  body.innerHTML = h;
+  wireLogs(body);
+}
+
+function wireLogs(body) {
+  const panel = body.closest(".panel");
+  const reload = () => loadPanel(panel, RANGE);
+  body.querySelectorAll("[data-logcat]").forEach(a => a.addEventListener("click", e => {
+    e.preventDefault(); logCat = a.dataset.logcat; reload();
+  }));
+  const box = body.querySelector("#log-q");
+  const go = () => { logSearch = box.value.trim(); reload(); };
+  body.querySelector("#log-go")?.addEventListener("click", go);
+  box?.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+  const dl = body.querySelector("#log-dl");
+  if (dl) {
+    dl.href = `/portal/logs/download?category=${encodeURIComponent(logCat)}` +
+              `&q=${encodeURIComponent(logSearch)}&hours=24${asQ}`;
+  }
+}
+
 function drawEnvironment(body, d) {
   const rows = d.rows || [];
   if (!rows.length) { body.innerHTML = '<div class="state">No hardware sensors reporting.</div>'; return; }
@@ -688,7 +758,11 @@ async function loadPanel(el, range) {
   const id = el.dataset.panel, kind = el.dataset.kind;
   const body = el.querySelector(".body");
   try {
-    const r = await fetch(`/portal/api/series?panel=${encodeURIComponent(id)}&range=${range}${asQ}`);
+    const url = kind === "logs"
+      ? `/portal/api/logs?category=${encodeURIComponent(logCat)}` +
+        `&q=${encodeURIComponent(logSearch)}&range=${range}${asQ}`
+      : `/portal/api/series?panel=${encodeURIComponent(id)}&range=${range}${asQ}`;
+    const r = await fetch(url);
     const d = await r.json();
     if (d.error) { body.innerHTML = `<div class="state">Unavailable right now.</div>`; return; }
     if (kind === "table") drawTable(body, d.rows);
@@ -703,6 +777,7 @@ async function loadPanel(el, range) {
     else if (kind === "bands") drawBands(body, d);
     else if (kind === "inventory") drawInventory(body, d);
     else if (kind === "incidents") drawIncidents(body, d);
+    else if (kind === "logs") drawLogs(body, d);
     else drawChart(body, d.times, d.series, kind, (el.dataset.unit || ""));
   } catch (e) {
     body.innerHTML = `<div class="state">Unavailable right now.</div>`;
