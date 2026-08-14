@@ -643,8 +643,12 @@ function drawLogs(body, d) {
     body.innerHTML = h; wireLogs(body); return;
   }
 
+  // "Who" only exists for the classified categories; Loki-served errors have
+  // no actor, so the column is dropped rather than shown empty.
+  const hasWho = rows.some(e => e.actor);
   h += '<div class="tscroll" style="max-height:520px;overflow-y:auto;"><table class="ptable">' +
-       '<thead><tr><th style="width:15%;">Time</th><th style="width:18%;">Router</th>' +
+       '<thead><tr><th style="width:15%;">Time</th><th style="width:17%;">Router</th>' +
+       (hasWho ? '<th style="width:13%;">Who</th>' : "") +
        '<th>Event</th></tr></thead><tbody>';
   for (const e of rows) {
     const lvl = (e.level || "").toLowerCase();
@@ -652,11 +656,20 @@ function drawLogs(body, d) {
                : (lvl === "warning" ? "background:#fff8ec;" : "");
     const rep = e.repeats > 1
       ? ` <span class="chip" style="background:#dae3f4;color:#00639b;">×${e.repeats}</span>` : "";
+    const who = hasWho
+      ? `<td style="overflow-wrap:anywhere;">${esc(e.actor || "–")}` +
+        (e.via ? `<br><span style="color:#a3a7b2;font-size:0.72rem;">${esc(e.via)}</span>` : "") +
+        "</td>"
+      : "";
     h += `<tr style="${tint}"><td>${esc(new Date(e.ts).toLocaleString())}</td>` +
-         `<td style="overflow-wrap:anywhere;">${esc(e.host)}</td>` +
+         `<td style="overflow-wrap:anywhere;">${esc(e.host)}</td>${who}` +
          `<td style="overflow-wrap:anywhere;">${esc(e.message)}${rep}</td></tr>`;
   }
   h += "</tbody></table></div>";
+  if (d.source === "loki") {
+    h += '<p class="note">This category is served from the 14-day log store; ' +
+         'the others are kept for 13 months.</p>';
+  }
   if (d.truncated) {
     h += `<p class="note">Showing the most recent ${rows.length} entries — narrow the
           range or search, or download the full period.</p>`;

@@ -624,10 +624,77 @@ def _loki_query(expr, start, end, limit=1000):
         return json.loads(resp.read().decode())
 
 
-_SESSION_RE = re.compile(r"user (\S+) logged (in|out) from (\S+) via (\S+)")
-# Each line arrives as BSD syslog: "Aug 14 13:56:55 <host> <message>". The
-# timestamp and host are already columns of their own, so carrying them inside
-# the message repeats them in the table and doubles them in the download.
+# Categories served from router_events (migration 030) rather than Loki.
+# errors/warnings stays on Loki: it is the one category too broad to classify
+# at ingest, and it is the reason the Loki concurrency cap still matters.
+LOG_PG_CATEGORIES = {"config", "sessions", "connectivity", "system"}
+
+
+def _portal_logs_pg(customer_id, category, search, start, end, limit):
+    """Indexed read from router_events.
+
+    Sessions are collapsed with gaps-and-islands rather than per-page: one API
+    account logged in and out 106 times in a 134-line sample, and collapsing
+    only within a page meant a run spanning a page boundary was counted twice.
+    """
+    params = {"cid": customer_id, "cat": category, "start": start,
+              "end": end, "limit": limit}
+    where = ("r.customer_id = %(cid)s AND e.category = %(cat)s "
+             "AND e.time >= %(start)s AND e.time < %(end)s")
+    if search:
+        where += " AND e.message ILIKE %(q)s"
+        params["q"] = f"%{search}%"
+
+    if category == "sessions":
+        sql = f"""
+            WITH ev AS (
+              SELECT e.time, e.router_id, r.identity_name AS host, e.level,
+                     e.actor, e.via, e.message,
+                     CASE WHEN LAG(e.actor)     OVER w IS DISTINCT FROM e.actor
+                            OR LAG(e.via)       OVER w IS DISTINCT FROM e.via
+                            OR LAG(e.router_id) OVER w IS DISTINCT FROM e.router_id
+                          THEN 1 ELSE 0 END AS is_new
+              FROM router_events e JOIN routers r ON r.id = e.router_id
+              WHERE {where}
+              WINDOW w AS (ORDER BY e.time DESC)
+              ORDER BY e.time DESC
+              LIMIT 5000
+            ), grp AS (
+              SELECT *, sum(is_new) OVER (ORDER BY time DESC ROWS UNBOUNDED PRECEDING) AS g
+              FROM ev
+            )
+            SELECT max(time) AS time, host, level, actor, via,
+                   min(message) AS message, count(*) AS repeats
+            FROM grp GROUP BY g, host, level, actor, via
+            ORDER BY 1 DESC LIMIT %(limit)s
+        """
+    else:
+        sql = f"""
+            SELECT e.time, r.identity_name AS host, e.level, e.actor, e.via,
+                   e.message, 1 AS repeats
+            FROM router_events e JOIN routers r ON r.id = e.router_id
+            WHERE {where}
+            ORDER BY e.time DESC LIMIT %(limit)s
+        """
+
+    rows = _pg_rows(sql, params)
+    return [{"ts": int(r["time"].timestamp() * 1000), "host": r["host"],
+             "level": r["level"] or "", "actor": r["actor"], "via": r["via"],
+             "message": r["message"], "repeats": int(r["repeats"])}
+            for r in rows]
+
+
+def portal_logs(customer_id, category, search, start, end, limit=500):
+    if category in LOG_PG_CATEGORIES:
+        entries = _portal_logs_pg(customer_id, category, search, start, end, limit)
+        return {"entries": entries, "categories": _log_category_list(),
+                "source": "events", "truncated": len(entries) >= limit}
+    return _portal_logs_loki(customer_id, category, search, start, end, limit)
+
+
+# Each Loki line is BSD syslog: "Aug 14 13:56:55 <host> <message>". Time and
+# host are already columns, so carrying them inside the message repeats them.
+# (router_events is stripped at ingest; this is the Loki-served path.)
 _SYSLOG_PREFIX_RE = re.compile(r"^\w{3}\s+\d+\s+[\d:]+\s+\S+\s+")
 
 
@@ -635,30 +702,7 @@ def _strip_syslog_prefix(line):
     return _SYSLOG_PREFIX_RE.sub("", line).strip()
 
 
-def _collapse_sessions(entries):
-    """Fold a repeating API login/logout into one row.
-
-    One account logged in and out via the API 106 times in a 134-line sample;
-    left alone it buries the winbox sessions, which are the human ones that
-    precede config changes.
-    """
-    out = []
-    for e in entries:
-        m = _SESSION_RE.search(e["message"])
-        key = (e["host"], m.group(1), m.group(4)) if m else None
-        if key and out and out[-1].get("_key") == key:
-            out[-1]["repeats"] += 1
-            out[-1]["ts"] = e["ts"]        # keep the earliest, we walk backwards
-            continue
-        e = dict(e, repeats=1)
-        e["_key"] = key
-        out.append(e)
-    for e in out:
-        e.pop("_key", None)
-    return out
-
-
-def portal_logs(customer_id, category, search, start, end, limit=500):
+def _portal_logs_loki(customer_id, category, search, start, end, limit=500):
     expr = _log_expr(customer_id, category, search)
     if expr is None:
         return {"entries": [], "categories": _log_category_list(), "hosts": 0}
@@ -679,10 +723,8 @@ def portal_logs(customer_id, category, search, start, end, limit=500):
                 "message": _strip_syslog_prefix(line),
             })
     entries.sort(key=lambda e: e["ts"], reverse=True)
-    if category == "sessions":
-        entries = _collapse_sessions(entries)
     return {"entries": entries, "categories": _log_category_list(),
-            "truncated": len(entries) >= limit}
+            "source": "loki", "truncated": len(entries) >= limit}
 
 
 def _log_category_list():
