@@ -1339,13 +1339,13 @@ def portal_api_series(request: Request, panel: str, range: str = PORTAL_RANGE_DE
             out["rows"] = [{"label": l, "value": v, "human": h}
                            for l, v, h in zip(labels, values, human)]
         elif panel == "aps":
+            # collect_ap_rows already resolves the friendly name and keeps the
+            # raw controller code in `code` -- it has since the PDF started
+            # printing names too. Mapping again here turned "U7PG2" into
+            # "UniFi AC Pro" and then into "UniFi UniFi AC Pro" via the
+            # brand-prefix fallback, and overwrote `code` with the friendly
+            # name so the grey hint repeated it.
             rows, summary_en, summary_id = collect_ap_rows(customer_id)
-            # Friendly model names for the portal only -- collect_ap_rows is
-            # shared with the PDF and the PDF stays as-is, so the rename
-            # happens here rather than in report_lib.
-            for r in rows:
-                r["code"] = r.get("model")
-                r["model"] = ap_model_name(r.get("model"))
             out["rows"] = rows
             out["summary_en"], out["summary_id"] = summary_en, summary_id
         elif panel == "uplinks":
