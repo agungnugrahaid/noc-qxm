@@ -791,9 +791,9 @@ function drawInventory(body, d) {
       </div>`;
     t += '<div class="tscroll" style="max-height:520px;overflow-y:auto;">' +
          '<table class="ptable fixed" id="ap-table"><thead><tr>' +
-         '<th style="width:26%;">Access Point</th><th style="width:16%;">MAC</th>' +
-         '<th style="width:13%;">IP</th><th style="width:19%;">Model</th>' +
-         '<th style="width:14%;">Site</th><th style="width:12%;">Status</th>' +
+         '<th style="width:24%;">Access Point</th><th style="width:15%;">MAC</th>' +
+         '<th style="width:12%;">IP</th><th style="width:21%;">Model</th>' +
+         '<th style="width:17%;">Site</th><th style="width:11%;">Status</th>' +
          '</tr></thead><tbody>';
     for (const a of d.aps) {
       const off = a.status !== "online";
@@ -805,7 +805,8 @@ function drawInventory(body, d) {
       t += `<tr data-hay="${esc(hay)}" style="${off ? "background:#fff5f5;" : ""}">` +
            `<td class="name">${esc(a.ap_name)}</td>` +
            `<td class="mono">${esc(a.mac)}</td><td class="mono">${esc(a.ip || "–")}</td>` +
-           `<td>${esc(a.model)}</td><td class="name">${esc(a.site || "–")}</td>` +
+           `<td>${esc(a.model)}${modelCode(a)}</td>` +
+           `<td class="name">${esc(a.site || "–")}</td>` +
            `<td>${chip}</td></tr>`;
     }
     h += box("Access point detail", t + "</tbody></table></div>");
