@@ -318,18 +318,19 @@ PORTAL_RANGES = {
 }
 PORTAL_RANGE_DEFAULT = "24h"
 
-# Sections for the right-hand rail. Each carries its OWN default range rather
-# than sharing one global picker: monthly SLA under a 24h window renders an
-# empty card, and 90 days of per-core CPU is an expensive accident. The picker
-# overrides only within the section the reader is in.
+# Sections for the right-hand rail. ONE range applies to all of them, chosen in
+# the toolbar. Per-section ranges were tried and dropped: the problem they were
+# meant to solve -- a monthly SLA panel rendering empty under a 24h window -- is
+# handled by that panel ignoring the range outright, and lazy loading already
+# means a wide range only costs whatever section is on screen.
 PORTAL_SECTIONS = [
-    {"id": "overview", "title_en": "Overview",          "title_id": "Ringkasan",              "default_range": "24h"},
-    {"id": "internet", "title_en": "Internet",          "title_id": "Internet",               "default_range": "7d"},
-    {"id": "wireless", "title_en": "Wireless",          "title_id": "Nirkabel",               "default_range": "24h"},
-    {"id": "traffic",  "title_en": "Traffic Insights",  "title_id": "Analisis Trafik",        "default_range": "7d"},
-    {"id": "health",   "title_en": "Health & Capacity", "title_id": "Kesehatan & Kapasitas",  "default_range": "24h"},
-    {"id": "inventory","title_en": "Inventory",         "title_id": "Inventaris",             "default_range": "24h"},
-    {"id": "service",  "title_en": "Service",           "title_id": "Layanan",                "default_range": "30d"},
+    {"id": "overview", "title_en": "Overview",          "title_id": "Ringkasan"},
+    {"id": "internet", "title_en": "Internet",          "title_id": "Internet"},
+    {"id": "wireless", "title_en": "Wireless",          "title_id": "Nirkabel"},
+    {"id": "traffic",  "title_en": "Traffic Insights",  "title_id": "Analisis Trafik"},
+    {"id": "health",   "title_en": "Health & Capacity", "title_id": "Kesehatan & Kapasitas"},
+    {"id": "inventory","title_en": "Inventory",         "title_id": "Inventaris"},
+    {"id": "service",  "title_en": "Service",           "title_id": "Layanan"},
 ]
 
 

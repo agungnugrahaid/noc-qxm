@@ -139,6 +139,10 @@
       <span>{{ customer_name }}</span>
     </div>
     <div class="toolbar">
+      <span class="range" id="range-picker">
+        {% for r in ranges %}<a href="#" data-range="{{ r }}"
+           class="{{ 'on' if r == range else '' }}">{{ r }}</a>{% endfor %}
+      </span>
       <form class="inline" method="get" action="/portal/report"
             style="display:flex; gap:0.35rem; align-items:center; margin:0;">
         <input type="date" name="start" value="{{ report_start_default }}" required
@@ -184,16 +188,12 @@
 
     <div class="main">
       {% for s in sections %}
-      <section class="section" id="sec-{{ s.id }}" data-section="{{ s.id }}"
-               data-default-range="{{ s.default_range }}" hidden>
+      <section class="section" id="sec-{{ s.id }}" data-section="{{ s.id }}" hidden>
         <div class="section-head">
           <div>
             <h1>{{ s.title_en }}</h1>
             <p class="sub">{{ s.title_id }}</p>
           </div>
-          <span class="range" data-range-for="{{ s.id }}">
-            {% for r in ranges %}<a href="#" data-range="{{ r }}">{{ r }}</a>{% endfor %}
-          </span>
         </div>
 
         {% if s.id == "overview" %}
@@ -223,8 +223,6 @@
 </div>
 
 <script>
-// Ranges are per-section (see PORTAL_SECTIONS server-side), so there is no
-// page-global range here -- each section tracks its own in rangeBySection.
 // Admin "view as" preview only -- a customer session gets "" here, and the
 // server ignores ?as= for customer sessions regardless of what is sent.
 const AS = {{ (preview_as or "")|tojson }};
@@ -729,24 +727,18 @@ async function loadKpis(range) {
 // when its range changes or the refresh timer fires while it is on screen.
 
 const sections = [...document.querySelectorAll(".section")];
-const rangeBySection = {};       // section id -> chosen range
-const loadedAt = {};             // section id -> "range" it currently shows
-sections.forEach(s => rangeBySection[s.dataset.section] = s.dataset.defaultRange);
-
-function paintRangeButtons(id) {
-  const host = document.querySelector(`[data-range-for="${id}"]`);
-  if (!host) return;
-  host.querySelectorAll("a").forEach(a =>
-    a.classList.toggle("on", a.dataset.range === rangeBySection[id]));
-}
+// ONE range for the whole page. Sections still load lazily, so widening it only
+// costs whatever section is on screen; switching range just invalidates the
+// cache so the next section fetches fresh.
+let RANGE = {{ range|tojson }};
+const loadedAt = {};             // section id -> the range it currently shows
 
 async function loadSection(id, force) {
   const sec = document.getElementById("sec-" + id);
   if (!sec) return;
-  const range = rangeBySection[id];
+  const range = RANGE;
   if (!force && loadedAt[id] === range) return;   // already showing this range
   loadedAt[id] = range;
-  paintRangeButtons(id);
   const jobs = [...sec.querySelectorAll(".panel")].map(el => loadPanel(el, range));
   if (id === "overview") jobs.push(loadKpis(range));
   await Promise.all(jobs);
@@ -793,13 +785,19 @@ document.querySelectorAll("[data-nav]").forEach(a => {
 document.getElementById("rail-select")?.addEventListener("change", e => {
   active = activate(e.target.value, true);
 });
-document.querySelectorAll("[data-range-for]").forEach(host => {
-  const id = host.dataset.rangeFor;
-  host.querySelectorAll("a").forEach(a => a.addEventListener("click", e => {
+document.querySelectorAll("#range-picker a").forEach(a => {
+  a.addEventListener("click", e => {
     e.preventDefault();
-    rangeBySection[id] = a.dataset.range;
-    loadSection(id, true);
-  }));
+    RANGE = a.dataset.range;
+    document.querySelectorAll("#range-picker a").forEach(x =>
+      x.classList.toggle("on", x.dataset.range === RANGE));
+    // Every section's cached data is now for the wrong range.
+    Object.keys(loadedAt).forEach(k => delete loadedAt[k]);
+    const url = new URL(location.href);
+    url.searchParams.set("range", RANGE);
+    history.replaceState(null, "", url);
+    loadSection(active, true);
+  });
 });
 window.addEventListener("hashchange", () => {
   active = activate((location.hash || "").replace("#", ""), false);
