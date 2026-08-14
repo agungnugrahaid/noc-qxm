@@ -139,6 +139,11 @@ app = FastAPI(title="QXM Console")
 # Vendored assets (simple-datatables) -- served locally rather than from a
 # CDN so the admin UI has no external dependency at page load.
 app.mount("/static", StaticFiles(directory="static"), name="static")
+# The Font Awesome OTFs vendored for the PDF (reporting/assets/fonts, COPY'd to
+# ./assets) are served here too, so the portal's provider table can show the
+# same brand marks as the report instead of a second copy of the files.
+if os.path.isdir("assets/fonts"):
+    app.mount("/fonts", StaticFiles(directory="assets/fonts"), name="fonts")
 templates = Jinja2Templates(directory="templates")
 # Drop a company logo at admin-ui/static/logo.png (checked at startup) to
 # replace the generic activity icon in the sidebar/mobile headers.
@@ -209,8 +214,10 @@ def verify_session_cookie(value: str):
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
-    # /health stays open for the watchdog; /static for the login page's CSS.
-    if path in ("/login", "/health") or path.startswith("/static/"):
+    # /health stays open for the watchdog; /static for the login page's CSS;
+    # /fonts for the vendored Font Awesome faces (public files, and routing them
+    # through the session check turns every glyph into a login redirect).
+    if path in ("/login", "/health") or path.startswith(("/static/", "/fonts/")):
         return await call_next(request)
     session = verify_session_cookie(request.cookies.get(SESSION_COOKIE, ""))
     if session is None:
@@ -965,6 +972,29 @@ def _jsonable(v):
     return v
 
 
+# Presentation order within each section. Declared here rather than implied by
+# the order panels happen to be appended below, which made the sequence an
+# accident of how the code grew. "path" covers the per-router path:<id> panels,
+# which keep their own router ordering because the sort is stable.
+PANEL_ORDER = {
+    "incidents": 0,
+    # Internet: total, then the same thing split per WAN, then per-target quality.
+    "traffic": 10, "uplinks": 11, "path": 12,
+    # Wireless: who is connected and how, then quality, then the AP estate.
+    "bands": 20, "clients": 21, "wifi": 22, "aps": 23, "apdetail": 24,
+    # Traffic Insights: what the traffic is, who is using it, then anomalies.
+    "flow_providers": 30, "flow_users": 31, "abuse": 32,
+    # Health: load, then per-core detail, then faults, then capacity ceilings.
+    "resource": 40, "cores": 41, "iferrors": 42, "conntrack": 43, "dhcp": 44,
+    "environment": 45,
+    "logs": 50, "inventory": 60, "sla": 70,
+}
+
+
+def _panel_rank(panel):
+    return PANEL_ORDER.get(panel["id"].split(":")[0], 99)
+
+
 def portal_panel_list(customer_id, start, end):
     """Panel descriptors for the portal, mirroring the customer dashboard's
     layout. Cheap -- no series data, just what exists for this customer."""
@@ -1176,6 +1206,7 @@ def portal_panel_list(customer_id, start, end):
                          "pengguna bersifat representatif; volume absolut lebih rendah "
                          "dari pemakaian sebenarnya.")},
         ]
+    panels.sort(key=_panel_rank)   # stable: per-router path panels keep their order
     return panels
 
 
