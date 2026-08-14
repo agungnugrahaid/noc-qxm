@@ -793,20 +793,27 @@ function drawInventory(body, d) {
          '<table class="ptable fixed" id="ap-table"><thead><tr>' +
          '<th style="width:24%;">Access Point</th><th style="width:15%;">MAC</th>' +
          '<th style="width:12%;">IP</th><th style="width:21%;">Model</th>' +
-         '<th style="width:17%;">Site</th><th style="width:11%;">Status</th>' +
+         '<th style="width:17%;">Controller</th><th style="width:11%;">Status</th>' +
          '</tr></thead><tbody>';
     for (const a of d.aps) {
       const off = a.status !== "online";
       const chip = off
         ? '<span class="chip" style="background:#ffdad6;color:#93000a;">offline</span>'
         : '<span class="chip">online</span>';
-      const hay = [a.ap_name, a.mac, a.ip, a.model, a.code, a.site]
+      const hay = [a.ap_name, a.mac, a.ip, a.model, a.code, a.site, a.controller]
         .filter(Boolean).join(" ").toLowerCase();
+      // Short controller name as the label; the full site name stays as a
+      // tooltip so multi-site customers do not lose the distinction. The link
+      // is only present for an operator session.
+      const ctl = esc(a.controller || a.site || "–");
+      const ctlCell = a.controller_url
+        ? `<a href="${esc(a.controller_url)}" target="_blank" rel="noopener">${ctl}</a>`
+        : ctl;
       t += `<tr data-hay="${esc(hay)}" style="${off ? "background:#fff5f5;" : ""}">` +
            `<td class="name">${esc(a.ap_name)}</td>` +
            `<td class="mono">${esc(a.mac)}</td><td class="mono">${esc(a.ip || "–")}</td>` +
            `<td>${esc(a.model)}${modelCode(a)}</td>` +
-           `<td class="name">${esc(a.site || "–")}</td>` +
+           `<td class="name" title="${esc(a.site || "")}">${ctlCell}</td>` +
            `<td>${chip}</td></tr>`;
     }
     h += box("Access point detail", t + "</tbody></table></div>");

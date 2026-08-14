@@ -911,7 +911,7 @@ def portal_bands(customer_id):
     return out
 
 
-def portal_inventory(customer_id):
+def portal_inventory(customer_id, with_links=False):
     """What the customer has. Deliberately WITHOUT mgmt_host and without
     RouterOS version / update status: those are an attacker's shopping list and
     the customer cannot act on them anyway (we patch the CPE)."""
@@ -951,16 +951,34 @@ def portal_inventory(customer_id):
         """
         SELECT DISTINCT ON (a.ap_mac)
                a.ap_name, a.ap_mac, a.ip, a.model, a.state, a.time,
-               COALESCE(NULLIF(s.site_desc, ''), s.unifi_site_name) AS site
-        FROM ap_inventory a JOIN sites s ON s.id = a.site_id
+               COALESCE(NULLIF(s.site_desc, ''), s.unifi_site_name) AS site,
+               c.name AS controller, c.vendor, c.base_url, s.unifi_site_name
+        FROM ap_inventory a
+        JOIN sites s ON s.id = a.site_id
+        JOIN controllers c ON c.id = s.controller_id
         WHERE s.customer_id = %s AND a.time > now() - interval '1 day'
         ORDER BY a.ap_mac, a.time DESC
         """, (customer_id,))
-    aps = [{"ap_name": r["ap_name"], "mac": r["ap_mac"], "ip": r["ip"],
+    aps = []
+    for r in ap_rows:
+        # The controller URL is an operator tool: base_url points straight at a
+        # UniFi/Ruijie login (bare IPs and internal hostnames with ports), so it
+        # is only emitted for an operator session. Customers get the short name
+        # as a label, which identifies the controller without handing over a
+        # login target.
+        link = None
+        if with_links and r["base_url"]:
+            base = r["base_url"].rstrip("/")
+            link = (f"{base}/macc5/isp/#/monitor_project_list_menu"
+                    if r["vendor"] == "ruijie"
+                    else f"{base}/manage/site/{r['unifi_site_name']}/devices")
+        aps.append({
+            "ap_name": r["ap_name"], "mac": r["ap_mac"], "ip": r["ip"],
             "model": ap_model_name(r["model"]), "code": r["model"],
-            "site": r["site"], "status": "online" if r["state"] == 1 else "offline",
-            "last_seen": r["time"]}
-           for r in ap_rows]
+            "site": r["site"], "controller": r["controller"], "controller_url": link,
+            "status": "online" if r["state"] == 1 else "offline",
+            "last_seen": r["time"],
+        })
     # Offline first, then by name -- matching the dashboard's ORDER BY Status, AP.
     aps.sort(key=lambda a: (a["status"] == "online", (a["ap_name"] or "").lower()))
     return {
@@ -1367,7 +1385,9 @@ def portal_api_series(request: Request, panel: str, range: str = PORTAL_RANGE_DE
         elif panel == "bands":
             out["rows"] = portal_bands(customer_id)
         elif panel == "inventory":
-            out.update(portal_inventory(customer_id))
+            # Controller deep-links are emitted for operator sessions only.
+            is_admin = getattr(request.state, "session_role", None) == ROLE_ADMIN
+            out.update(portal_inventory(customer_id, with_links=is_admin))
         elif panel == "iferrors":
             out["rows"] = portal_iferrors(customer_id)
         elif panel == "apdetail":
