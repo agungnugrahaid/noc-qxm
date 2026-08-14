@@ -6,22 +6,23 @@ reporter container (monthly email) -- both Dockerfiles COPY this file, the
 same shared-lib pattern as routeros/deploy_lib.py, so the two callers
 can't drift.
 
-Pipeline per report: regenerate the customer-locked dashboard clone (so
-panels always reflect the current dashboard definitions), render a curated
-set of its panels to PNG via the grafana-image-renderer service, pull
-headline KPI numbers + manual SLA/ticket entries straight from TimescaleDB,
-and assemble everything into a bilingual (English/Indonesian) PDF by
-rendering report_template.html (Lumina Console design tokens) through
-WeasyPrint.
+Pipeline per report: run each panel's SQL directly against TimescaleDB (and
+ClickHouse for the flow sections), draw every chart natively with matplotlib
+(charts.py), pull headline KPIs + SLA/ticket entries, and assemble it all
+into a bilingual (English/Indonesian) PDF by rendering report_template.html
+(Lumina Console design tokens) through WeasyPrint.
 
-Panel images come from the LOCKED clone (uid customer-<slug>), not the
-master dashboard -- the clone has customer_id baked into every query and
-the NOC-only rows stripped, so a rendering mistake can't leak another
-customer's data into a customer-facing document.
+Grafana is NOT on this path. The report used to render dashboard panels to
+PNG through the image-renderer, which was 88-92% of a ~52s report; that was
+replaced with native charts in dbf9cc8, and the customer-locked dashboard
+clones it relied on have since been deleted along with the share-link
+feature. Every query here is customer-scoped by a bind parameter, so a
+mistake cannot leak another customer's data into a customer-facing document.
 """
 
 import base64
 import os
+import re
 import urllib.request
 import urllib.parse
 from datetime import datetime, timezone, timedelta
@@ -32,7 +33,6 @@ import psycopg2.extras
 from weasyprint import HTML
 
 import charts
-from dashboard_share import slugify
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 
@@ -54,6 +54,13 @@ LOGO_MARK_PATH = os.path.join(_APP_DIR, "assets", "g-mark.png")
 
 MONTHS_ID = ["Januari", "Februari", "Maret", "April", "Mei", "Juni",
              "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
+
+
+def slugify(name):
+    """Dashboard/file-name slug. Lived in admin-ui/dashboard_share.py until the
+    Grafana share-link feature was removed; it is kept here because both PDF
+    callers already import from this module."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
 def _fmt_pct(v):

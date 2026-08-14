@@ -18,6 +18,5 @@ COPY reporting/reporter.py .
 COPY reporting/report_template.html .
 COPY reporting/assets/ ./assets/
 # Shared with admin-ui -- the locked-dashboard generator report_lib builds on.
-COPY admin-ui/dashboard_share.py .
 
 CMD ["python", "-u", "reporter.py"]

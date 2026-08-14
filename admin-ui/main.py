@@ -54,7 +54,6 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from dashboard_share import slugify
 from portal_auth import find_customer_user, hash_password, touch_last_login, verify_password
 from deploy_lib import load_templates, push_to_router
 from report_lib import (
@@ -72,6 +71,7 @@ from report_lib import (
     collect_wifi_quality,
     flow_enabled,
     generate_report,
+    slugify,
 )
 
 DATABASE_URL = os.environ["DATABASE_URL"]
