@@ -412,10 +412,11 @@ function drawAps(body, d) {
            <span style="color:#a3a7b2;">${esc(d.summary_id)}</span></p>`;
   h += '<div class="tscroll" style="max-height:420px; overflow-y:auto;">' +
        '<table class="ptable fixed"><thead><tr>' +
-       '<th style="width:38%;">Access Point</th><th style="width:11%;">Status</th>' +
-       '<th style="width:9%; text-align:right;">Clients</th>' +
-       '<th style="width:13%; text-align:right;">Satisfaction</th>' +
-       '<th style="width:29%;">Model</th></tr></thead><tbody>';
+       '<th style="width:30%;">Access Point</th><th style="width:16%;">MAC</th>' +
+       '<th style="width:10%;">Status</th>' +
+       '<th style="width:8%; text-align:right;">Clients</th>' +
+       '<th style="width:12%; text-align:right;">Satisfaction</th>' +
+       '<th style="width:24%;">Model</th></tr></thead><tbody>';
   for (const r of rows) {
     const off = r.status !== "online";
     const sat = r.satisfaction;
@@ -424,7 +425,8 @@ function drawAps(body, d) {
     const chip = off
       ? '<span class="chip" style="background:#ffdad6;color:#93000a;">offline</span>'
       : '<span class="chip">online</span>';
-    h += `<tr style="${tint}"><td class="name">${esc(r.ap_name)}</td><td>${chip}</td>` +
+    h += `<tr style="${tint}"><td class="name">${esc(r.ap_name)}</td>` +
+         `<td class="mono">${esc(r.ap_mac || "–")}</td><td>${chip}</td>` +
          `<td class="num">${r.num_sta == null ? "–" : r.num_sta}</td>` +
          `<td class="num">${sat == null ? "–" : sat + "%"}</td>` +
          `<td>${esc(r.model)}${modelCode(r)}</td></tr>`;
@@ -778,7 +780,53 @@ function drawInventory(body, d) {
     }
     h += box("Documents", t + "</tbody></table></div>");
   }
+  if ((d.aps || []).length) {
+    // Filtering is client-side: the largest estate is ~322 APs, so the whole
+    // list ships once (~40KB) and a keystroke filters instantly instead of
+    // making a round trip per character.
+    let t = `<div style="display:flex;gap:0.4rem;align-items:center;margin:0.35rem 0 0.6rem;">
+        <input id="ap-q" type="search" placeholder="Search name, MAC, IP or model…"
+               style="height:32px;padding:0 0.5rem;font-size:0.82rem;min-width:220px;flex:1;">
+        <span id="ap-count" style="font-size:0.75rem;color:#737782;">${d.aps.length} APs</span>
+      </div>`;
+    t += '<div class="tscroll" style="max-height:520px;overflow-y:auto;">' +
+         '<table class="ptable fixed" id="ap-table"><thead><tr>' +
+         '<th style="width:26%;">Access Point</th><th style="width:16%;">MAC</th>' +
+         '<th style="width:13%;">IP</th><th style="width:19%;">Model</th>' +
+         '<th style="width:14%;">Site</th><th style="width:12%;">Status</th>' +
+         '</tr></thead><tbody>';
+    for (const a of d.aps) {
+      const off = a.status !== "online";
+      const chip = off
+        ? '<span class="chip" style="background:#ffdad6;color:#93000a;">offline</span>'
+        : '<span class="chip">online</span>';
+      const hay = [a.ap_name, a.mac, a.ip, a.model, a.code, a.site]
+        .filter(Boolean).join(" ").toLowerCase();
+      t += `<tr data-hay="${esc(hay)}" style="${off ? "background:#fff5f5;" : ""}">` +
+           `<td class="name">${esc(a.ap_name)}</td>` +
+           `<td class="mono">${esc(a.mac)}</td><td class="mono">${esc(a.ip || "–")}</td>` +
+           `<td>${esc(a.model)}</td><td class="name">${esc(a.site || "–")}</td>` +
+           `<td>${chip}</td></tr>`;
+    }
+    h += box("Access point detail", t + "</tbody></table></div>");
+  }
   body.innerHTML = h || '<div class="state">No equipment recorded.</div>';
+
+  const q = body.querySelector("#ap-q");
+  if (q) {
+    const rows = [...body.querySelectorAll("#ap-table tbody tr")];
+    const count = body.querySelector("#ap-count");
+    q.addEventListener("input", () => {
+      const needle = q.value.trim().toLowerCase();
+      let shown = 0;
+      for (const tr of rows) {
+        const hit = !needle || tr.dataset.hay.includes(needle);
+        tr.style.display = hit ? "" : "none";
+        if (hit) shown++;
+      }
+      count.textContent = needle ? `${shown} of ${rows.length} APs` : `${rows.length} APs`;
+    });
+  }
 }
 
 async function loadPanel(el, range) {

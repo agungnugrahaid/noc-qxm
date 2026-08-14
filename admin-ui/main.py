@@ -942,6 +942,27 @@ def portal_inventory(customer_id):
         "SELECT id, label, filename, size_bytes, uploaded_at "
         "FROM customer_topology_files WHERE customer_id = %s ORDER BY uploaded_at DESC",
         (customer_id,))
+    # Per-AP identifiers. The summary above answers "what do we have"; this
+    # answers "where is the AP with this MAC", which is what an engineer on a
+    # call actually needs. Deliberately WITHOUT firmware version, and without
+    # the controller name/URL Grafana's equivalent panel carries -- that names
+    # our management infrastructure, same class as mgmt_host.
+    ap_rows = _pg_rows(
+        """
+        SELECT DISTINCT ON (a.ap_mac)
+               a.ap_name, a.ap_mac, a.ip, a.model, a.state, a.time,
+               COALESCE(NULLIF(s.site_desc, ''), s.unifi_site_name) AS site
+        FROM ap_inventory a JOIN sites s ON s.id = a.site_id
+        WHERE s.customer_id = %s AND a.time > now() - interval '1 day'
+        ORDER BY a.ap_mac, a.time DESC
+        """, (customer_id,))
+    aps = [{"ap_name": r["ap_name"], "mac": r["ap_mac"], "ip": r["ip"],
+            "model": ap_model_name(r["model"]), "code": r["model"],
+            "site": r["site"], "status": "online" if r["state"] == 1 else "offline",
+            "last_seen": r["time"]}
+           for r in ap_rows]
+    # Offline first, then by name -- matching the dashboard's ORDER BY Status, AP.
+    aps.sort(key=lambda a: (a["status"] == "online", (a["ap_name"] or "").lower()))
     return {
         "sites": [r["name"] for r in sites],
         "routers": [{"name": r["name"], "board": r["board_name"],
@@ -953,6 +974,7 @@ def portal_inventory(customer_id):
                        "count": int(r["n"])} for r in ap_models],
         "files": [{"id": r["id"], "label": r["label"], "filename": r["filename"],
                    "size": r["size_bytes"], "uploaded_at": r["uploaded_at"]} for r in files],
+        "aps": aps,
     }
 
 
