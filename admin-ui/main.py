@@ -1653,16 +1653,22 @@ def portal_report(request: Request, days: int = 30, start: str = "", end: str = 
 
     Period: explicit ?start=&end= (whole WIB days, inclusive) wins over ?days=,
     mirroring the Console's date picker."""
-    customer_id = portal_customer_id(request, as_)
+    try:
+        customer_id = portal_customer_id(request, as_)
+    except PermissionError:
+        # An operator session with no ?as= has no customer to report on; send
+        # it back to the Console rather than 500ing.
+        return RedirectResponse("/customers", status_code=303)
+    back = f"/portal?as={as_}&error=report_range" if as_ is not None else "/portal?error=report_range"
     start_dt = end_dt = None
     if start and end:
         try:
             start_dt = datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=WIB)
             end_dt = datetime.strptime(end, "%Y-%m-%d").replace(tzinfo=WIB) + timedelta(days=1)
         except ValueError:
-            return RedirectResponse("/portal?error=report_range", status_code=303)
+            return RedirectResponse(back, status_code=303)
         if end_dt <= start_dt or (end_dt - start_dt) > timedelta(days=366):
-            return RedirectResponse("/portal?error=report_range", status_code=303)
+            return RedirectResponse(back, status_code=303)
     days = max(1, min(int(days), 90))
     customer_name, pdf_bytes = generate_report(customer_id, days=days,
                                                start=start_dt, end=end_dt)

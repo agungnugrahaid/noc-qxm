@@ -158,6 +158,10 @@
         <span style="color:#737782;">–</span>
         <input type="date" name="end" value="{{ report_end_default }}" required
                style="height:32px; padding:0 0.4rem; font-size:0.8rem;">
+        {# A GET form replaces the query string, so the operator preview's ?as=
+           has to ride along explicitly or the report request arrives with no
+           customer. Ignored server-side for customer sessions. #}
+        {% if preview_as %}<input type="hidden" name="as" value="{{ preview_as }}">{% endif %}
         <button class="btn" type="submit">PDF</button>
       </form>
       {% if preview_as %}
