@@ -82,6 +82,12 @@ Once api-ssl is confirmed working, disable the plaintext `api` service on that r
 
 Alongside the two IP-based ping targets (8.8.8.8, 1.1.1.1 -- which never touch DNS since they're pinged directly by address), the v7 script also pings `google.com` as a third target (`dns-google`). Since that requires the router to resolve it first, it's the only target that actually proves DNS resolution is working, not just general internet reachability. Wrapped in `:do/on-error` so a genuine DNS failure reports as 100% loss for that one target instead of taking down the rest of the push -- confirmed RouterOS throws a real exception ("name does not exist") for an unresolvable domain, unlike an unreachable IP which just times out normally.
 
+## Per-customer extra ping targets
+
+A customer can ask for up to 5 extra IPv4 targets (Console > customer > **Extra Ping Targets**, table `customer_ping_targets`, migration 031). On deploy, `deploy_lib.build_custom_ping_lines` replaces the `# CUSTOM_PING_TARGETS_PLACEHOLDER` comment in both metrics scripts with `:set pingTargetsName ($pingTargetsName, "custom:<label>")` / `pingTargetsHost` appends, so they go through the same ping loop and land in `path_metrics` as `target_name = 'custom:<label>'`. Label and host are validated to a strict charset before they reach a script. Saving in the Console does nothing on the router until it is redeployed.
+
+The `custom:` prefix is the contract: `internet_down` detection, the report/portal latency-loss averages, the PDF path charts and the Grafana stat panels all filter it out, because these targets are often on-net and stay up through a transit outage. The portal shows them as a separate "Your Monitored Targets" chart per router.
+
 ## DHCP pool size calculation
 
 `total_addresses` is computed from RouterOS's `ranges` field, which can hold multiple comma-separated entries (`:toarray` splits on the comma), each either a dash range (`10.0.0.10-10.0.0.200` -- subtract the two IPs via `:toip` and add 1) or CIDR (`100.64.0.0/16` -- `2^(32-prefix)`), summed per pool. Confirmed correct against real multi-pool configs on both a RouterOS 7.20.4 and a 6.49.8 router (dash ranges, a /16 CIDR pool, and multiple pools per router all computed correctly).

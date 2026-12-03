@@ -156,6 +156,10 @@ def detect_internet_down(conn, now, since, gaps):
         FROM path_metrics pm JOIN routers r ON r.id = pm.router_id
         WHERE pm.time >= %s AND r.customer_id IS NOT NULL
           AND NOT (pm.rtt_avg_ms = 0 AND pm.packet_loss_pct = 100)
+          -- customer-requested extra targets (migration 031) are often on-net
+          -- and stay up through a transit outage; "all targets down" means
+          -- the standard internet targets only.
+          AND pm.target_name NOT LIKE 'custom:%%'
         GROUP BY 1, 2, 3, 4 ORDER BY 1, 4
     """, (since,))
 

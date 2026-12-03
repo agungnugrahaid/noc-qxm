@@ -272,6 +272,7 @@ def collect_kpis(customer_id, start, end):
         FROM path_metrics pm JOIN routers r ON r.id = pm.router_id
         WHERE r.customer_id = %s AND pm.time >= %s AND pm.time < %s
           AND NOT (pm.rtt_avg_ms = 0 AND pm.packet_loss_pct = 100)
+          AND pm.target_name NOT LIKE 'custom:%%'  -- extra targets: see collect_path
         """,
         (customer_id, start, end),
     )
@@ -517,13 +518,20 @@ def collect_traffic(customer_id, start, end):
             [r["upload_bps"] for r in rows])
 
 
-def collect_path(router_id, start, end):
+def collect_path(router_id, start, end, custom=False):
     """Panel 105 -- per-router latency / jitter / loss per target, from the
-    path_metrics_5m rollup, reshaped into '<target> latency/jitter/loss' series."""
-    sql = """
+    path_metrics_5m rollup, reshaped into '<target> latency/jitter/loss' series.
+
+    Standard (internet) targets only by default. custom=True returns only the
+    customer-requested extra targets ('custom:<label>', migration 031) with the
+    prefix stripped -- the portal draws those as a separate chart. The PDF
+    calls the default and so is unchanged by extra targets."""
+    target_filter = "LIKE" if custom else "NOT LIKE"
+    sql = f"""
         SELECT time_bucket_gapfill('5 minutes', bucket, %(start)s::timestamptz, %(end)s::timestamptz) AS t,
                target_name, avg(latency) AS latency, avg(jitter) AS jitter, avg(loss) AS loss
         FROM path_metrics_5m WHERE router_id = %(router_id)s AND bucket BETWEEN %(start)s AND %(end)s
+          AND target_name {target_filter} 'custom:%%'
         GROUP BY 1, target_name ORDER BY 1
     """
     rows = _ts_query(sql, {"router_id": router_id, "start": start, "end": end})
@@ -535,7 +543,10 @@ def collect_path(router_id, start, end):
     series = {}
     for r in rows:
         for metric in ("latency", "jitter", "loss"):
-            key = f"{r['target_name']} {metric}"
+            name = r["target_name"]
+            if custom and name.startswith("custom:"):
+                name = name[len("custom:"):]
+            key = f"{name} {metric}"
             if key not in series:
                 series[key] = [None] * len(times)
             series[key][idx[r["t"]]] = r[metric]

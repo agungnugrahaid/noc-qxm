@@ -59,7 +59,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from portal_auth import find_customer_user, hash_password, touch_last_login, verify_password
-from deploy_lib import load_templates, push_to_router
+from deploy_lib import (load_templates, push_to_router, validate_ping_target,
+                        build_custom_ping_lines, MAX_CUSTOM_PING_TARGETS)
 from report_lib import (
     WIB,
     ap_model_name,
@@ -1055,18 +1056,33 @@ def portal_panel_list(customer_id, start, end):
     cur = conn.cursor()
     cur.execute(
         """
-        SELECT r.id, r.identity_name FROM routers r
+        SELECT r.id, r.identity_name,
+               EXISTS (SELECT 1 FROM path_metrics pm
+                       WHERE pm.router_id = r.id AND pm.time >= %s AND pm.time < %s
+                         AND pm.target_name LIKE 'custom:%%') AS has_custom
+        FROM routers r
         WHERE r.customer_id = %s
           AND EXISTS (SELECT 1 FROM path_metrics pm
                       WHERE pm.router_id = r.id AND pm.time >= %s AND pm.time < %s)
         ORDER BY r.identity_name
         """,
-        (customer_id, start, end),
+        (start, end, customer_id, start, end),
     )
     for r in cur.fetchall():
         panels.append({"id": f"path:{r['id']}", "section": "internet", "kind": "line", "unit": "ms / %",
                        "title_en": f"Path Latency, Jitter & Loss — {r['identity_name']}",
                        "title_id": f"Latensi, Jitter & Kehilangan Paket — {r['identity_name']}"})
+        # Customer-requested extra targets (migration 031) get their own chart:
+        # they are often on-net, so mixing them into the internet chart (and
+        # its averages) would blur what that chart is saying.
+        if r["has_custom"]:
+            panels.append({"id": f"ptarget:{r['id']}", "section": "internet", "kind": "line", "unit": "ms / %",
+                           "title_en": f"Your Monitored Targets — {r['identity_name']}",
+                           "title_id": f"Target Pantauan Anda — {r['identity_name']}",
+                           "note_en": "Extra addresses pinged at your request, every 5 minutes. "
+                                      "They are not part of the internet latency figures above.",
+                           "note_id": "Alamat tambahan yang dipantau atas permintaan Anda, setiap 5 menit. "
+                                      "Tidak termasuk dalam angka latensi internet di atas."})
     conn.close()
 
     panels += [
@@ -1319,7 +1335,7 @@ def portal_api_series(request: Request, panel: str, range: str = PORTAL_RANGE_DE
             out["times"] = _epochs(times)
             out["series"] = {"Download": [_num(v) for v in down],
                              "Upload": [_num(v) for v in up]}
-        elif panel.startswith("path:"):
+        elif panel.startswith("path:") or panel.startswith("ptarget:"):
             router_id = int(panel.split(":", 1)[1])
             # Ownership check -- without it a customer could read another
             # customer's router by guessing an id.
@@ -1331,7 +1347,8 @@ def portal_api_series(request: Request, panel: str, range: str = PORTAL_RANGE_DE
             conn.close()
             if not owned:
                 return JSONResponse({"error": "not found"}, status_code=404)
-            times, series = collect_path(router_id, start, end)
+            times, series = collect_path(router_id, start, end,
+                                         custom=panel.startswith("ptarget:"))
             out["times"] = _epochs(times)
             out["series"] = {k: [_num(x) for x in v] for k, v in series.items()}
         elif panel == "resource":
@@ -2050,6 +2067,16 @@ def sync_identity_name(router_id, current_identity, actual_identity):
     return actual_identity
 
 
+def _customer_ping_targets(cur, customer_id):
+    """The customer's extra ping targets as [{"id", "label", "host"}], in the
+    order they were added (= the order the script pings them)."""
+    if not customer_id:
+        return []
+    cur.execute("SELECT id, label, host FROM customer_ping_targets "
+                "WHERE customer_id = %s ORDER BY id", (customer_id,))
+    return [dict(r) for r in cur.fetchall()]
+
+
 def deploy_and_record(router):
     """
     Pushes to one router and records the outcome on its own row
@@ -2067,6 +2094,8 @@ def deploy_and_record(router):
     conn = get_conn()
     cur = conn.cursor()
     try:
+        router = dict(router)
+        router["ping_targets"] = _customer_ping_targets(cur, router.get("customer_id"))
         actual_identity, warnings = push_to_router(
             router, INGEST_BASE_URL, METRICS_TEMPLATES, FIRMWARE_TEMPLATES, SFTP_CONFIG, SYSLOG_CONFIG,
             baseline_templates=BASELINE_TEMPLATES, radius_config=RADIUS_CONFIG, gmedia_cidrs=GMEDIA_CIDRS,
@@ -2164,6 +2193,9 @@ def get_manual_script(request: Request, router_id: int):
     token = router["auth_token"]
     wan_interface = router["wan_interface"] or "ether1"
     wan_interface_backup = router["wan_interface_backup"] or ""
+    conn = get_conn()
+    custom_ping_lines = build_custom_ping_lines(_customer_ping_targets(conn.cursor(), router["customer_id"]))
+    conn.close()
 
     # Compile the metrics scripts
     metrics_tpl_v7 = METRICS_TEMPLATES["v7"]
@@ -2182,6 +2214,8 @@ def get_manual_script(request: Request, router_id: int):
         '"WAN_INTERFACE_PLACEHOLDER"', f'"{wan_interface}"'
     ).replace(
         '"WAN_INTERFACE_BACKUP_PLACEHOLDER"', f'"{wan_interface_backup}"'
+    ).replace(
+        "# CUSTOM_PING_TARGETS_PLACEHOLDER", custom_ping_lines
     )
 
     metrics_src_v6 = metrics_tpl_v6.replace(
@@ -2192,6 +2226,8 @@ def get_manual_script(request: Request, router_id: int):
         '"WAN_INTERFACE_PLACEHOLDER"', f'"{wan_interface}"'
     ).replace(
         '"WAN_INTERFACE_BACKUP_PLACEHOLDER"', f'"{wan_interface_backup}"'
+    ).replace(
+        "# CUSTOM_PING_TARGETS_PLACEHOLDER", custom_ping_lines
     )
 
     # Compile the firmware scripts (v6/v7 split: show-sensitive doesn't
@@ -2441,6 +2477,7 @@ def show_customer_detail(request: Request, customer_id: int):
     topology_files = cur.fetchall()
 
     portal_users = _portal_users(conn, customer_id)
+    ping_targets = _customer_ping_targets(cur, customer_id)
 
     conn.close()
 
@@ -2454,6 +2491,8 @@ def show_customer_detail(request: Request, customer_id: int):
             "sites": sites,
             "unassigned_sites": unassigned_sites,
             "topology_files": topology_files,
+            "ping_targets": ping_targets,
+            "max_ping_targets": MAX_CUSTOM_PING_TARGETS,
             "report_start_default": (datetime.now(WIB) - timedelta(days=30)).strftime("%Y-%m-%d"),
             "report_end_default": datetime.now(WIB).strftime("%Y-%m-%d"),
             "sla_month": sla_month.strftime("%Y-%m"),
@@ -2461,6 +2500,47 @@ def show_customer_detail(request: Request, customer_id: int):
             "sla_tickets": sla_tickets
         }
     )
+
+
+# Extra ping targets: stored per customer, rendered into every one of the
+# customer's routers' metrics script on the next deploy (deploy_and_record).
+# Reported as target_name 'custom:<label>' and kept out of every "internet"
+# summary -- see db/migrations/031_ping_targets.sql.
+@app.post("/customers/{customer_id}/ping-targets")
+def add_ping_target(customer_id: int, label: str = Form(""), host: str = Form("")):
+    back = f"/customers/{customer_id}"
+    try:
+        label, host = validate_ping_target(label, host)
+    except ValueError as e:
+        return RedirectResponse(f"{back}?ping_error={urllib.parse.quote(str(e))}#ping-targets", status_code=303)
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT count(*) AS n FROM customer_ping_targets WHERE customer_id = %s", (customer_id,))
+    if cur.fetchone()["n"] >= MAX_CUSTOM_PING_TARGETS:
+        conn.close()
+        msg = f"at most {MAX_CUSTOM_PING_TARGETS} extra targets per customer"
+        return RedirectResponse(f"{back}?ping_error={urllib.parse.quote(msg)}#ping-targets", status_code=303)
+    try:
+        cur.execute("INSERT INTO customer_ping_targets (customer_id, label, host) VALUES (%s, %s, %s)",
+                    (customer_id, label, host))
+        conn.commit()
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        conn.close()
+        return RedirectResponse(f"{back}?ping_error={urllib.parse.quote('that label or IP is already a target')}#ping-targets",
+                                status_code=303)
+    conn.close()
+    return RedirectResponse(f"{back}?ping_saved=1#ping-targets", status_code=303)
+
+
+@app.post("/customers/{customer_id}/ping-targets/{row_id}/delete")
+def delete_ping_target(customer_id: int, row_id: int):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM customer_ping_targets WHERE id = %s AND customer_id = %s", (row_id, customer_id))
+    conn.commit()
+    conn.close()
+    return RedirectResponse(f"/customers/{customer_id}?ping_saved=1#ping-targets", status_code=303)
 
 
 # Topology attachments: PDFs/images of the customer's network diagram,

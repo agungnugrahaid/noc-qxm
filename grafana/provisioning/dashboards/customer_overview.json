@@ -168,7 +168,7 @@
     {
      "refId": "A",
      "format": "table",
-     "rawSql": "SELECT avg(jitter) AS \"value\" FROM (SELECT DISTINCT ON (pm.router_id, pm.target_name) pm.jitter_ms AS jitter FROM path_metrics pm JOIN routers r ON r.id = pm.router_id WHERE r.customer_id = $customer_id ORDER BY pm.router_id, pm.target_name, pm.time DESC) latest"
+     "rawSql": "SELECT avg(jitter) AS \"value\" FROM (SELECT DISTINCT ON (pm.router_id, pm.target_name) pm.jitter_ms AS jitter FROM path_metrics pm JOIN routers r ON r.id = pm.router_id WHERE r.customer_id = $customer_id AND pm.target_name NOT LIKE 'custom:%' ORDER BY pm.router_id, pm.target_name, pm.time DESC) latest"
     }
    ],
    "description": "How much the connection's delay varies from moment to moment. Lower is better -- high jitter makes voice and video calls choppy even when average speed looks fine."
@@ -1008,7 +1008,7 @@
     {
      "refId": "A",
      "format": "table",
-     "rawSql": "SELECT avg(loss) AS \"value\" FROM (SELECT DISTINCT ON (pm.router_id, pm.target_name) pm.packet_loss_pct AS loss FROM path_metrics pm JOIN routers r ON r.id = pm.router_id WHERE r.customer_id = $customer_id ORDER BY pm.router_id, pm.target_name, pm.time DESC) latest"
+     "rawSql": "SELECT avg(loss) AS \"value\" FROM (SELECT DISTINCT ON (pm.router_id, pm.target_name) pm.packet_loss_pct AS loss FROM path_metrics pm JOIN routers r ON r.id = pm.router_id WHERE r.customer_id = $customer_id AND pm.target_name NOT LIKE 'custom:%' ORDER BY pm.router_id, pm.target_name, pm.time DESC) latest"
     }
    ],
    "description": "Average share of test packets lost on the path from the customer's routers to the internet (measured every 5 minutes). Lower is better -- anything above 1-2% is noticeable in calls, gaming, and video."
@@ -1068,7 +1068,7 @@
     {
      "refId": "A",
      "format": "table",
-     "rawSql": "SELECT avg(rtt) AS \"value\" FROM (SELECT DISTINCT ON (pm.router_id, pm.target_name) pm.rtt_avg_ms AS rtt FROM path_metrics pm JOIN routers r ON r.id = pm.router_id WHERE r.customer_id = $customer_id ORDER BY pm.router_id, pm.target_name, pm.time DESC) latest"
+     "rawSql": "SELECT avg(rtt) AS \"value\" FROM (SELECT DISTINCT ON (pm.router_id, pm.target_name) pm.rtt_avg_ms AS rtt FROM path_metrics pm JOIN routers r ON r.id = pm.router_id WHERE r.customer_id = $customer_id AND pm.target_name NOT LIKE 'custom:%' ORDER BY pm.router_id, pm.target_name, pm.time DESC) latest"
     }
    ],
    "description": "Average round-trip time from the customer's routers to the internet. Lower is better -- under ~30ms feels instant, over ~100ms feels sluggish."

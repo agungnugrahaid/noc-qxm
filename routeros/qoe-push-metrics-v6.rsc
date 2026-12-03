@@ -127,6 +127,12 @@
 
 :local pingTargetsName {"google-dns"; "cloudflare-dns"; "google.com"; "facebook.com"}
 :local pingTargetsHost {"8.8.8.8"; "1.1.1.1"; $googleComIp; $facebookComIp}
+
+# Per-customer extra targets (Console > customer > Extra Ping Targets).
+# deploy_lib replaces the marker line below with one pair of `:set ... ($arr, "x")`
+# appends per target -- IPv4 only, label prefixed "custom:" so the
+# internet-summary queries can tell them apart. Left as-is it is just a comment.
+# CUSTOM_PING_TARGETS_PLACEHOLDER
 :local pingsJson ""
 
 :for i from=0 to=([:len $pingTargetsName] - 1) do={

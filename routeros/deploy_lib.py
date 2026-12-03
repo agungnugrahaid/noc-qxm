@@ -7,7 +7,9 @@ Keeping this in one place means both tools stay in sync — no risk of the
 CLI and the web UI drifting apart on how a script gets pushed.
 """
 
+import ipaddress
 import os
+import re
 import socket
 import ssl
 
@@ -68,6 +70,49 @@ def build_ros_array_literal(values):
     array needs the other separator to stay unambiguous).
     """
     return "{" + ";".join(f'"{v}"' for v in values) + "}"
+
+
+# --- Per-customer extra ping targets ----------------------------------------
+# Console-entered values end up INSIDE a RouterOS script, so both fields are
+# validated to a strict charset here (one place, used by the Console on save
+# and again at render time) -- nothing that could close a string or start a
+# `$`/`[...]` expansion can get through.
+CUSTOM_PING_PREFIX = "custom:"
+MAX_CUSTOM_PING_TARGETS = 5   # each target adds ~5s to the 5-minute script run
+_PING_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,23}$")
+
+
+def validate_ping_target(label, host):
+    """Returns the cleaned (label, host) or raises ValueError with a message
+    fit to show an operator. IPv4 only: v6's /tool flood-ping takes an
+    address, not a name."""
+    label = (label or "").strip()
+    host = (host or "").strip()
+    if not _PING_LABEL_RE.match(label):
+        raise ValueError("label must be 1-24 chars: letters, digits, . _ - (no spaces)")
+    try:
+        ip = ipaddress.IPv4Address(host)
+    except ValueError:
+        raise ValueError(f"{host!r} is not an IPv4 address")
+    if ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip.is_reserved or ip.is_link_local:
+        raise ValueError(f"{host} is not a pingable unicast address")
+    return label, str(ip)
+
+
+def build_custom_ping_lines(targets):
+    """targets: iterable of {"label", "host"}. Renders the RouterOS lines that
+    append them to the metrics script's ping arrays (replacing the
+    CUSTOM_PING_TARGETS_PLACEHOLDER comment). Invalid rows are dropped rather
+    than failing the whole deploy -- the Console never stores one anyway."""
+    lines = []
+    for t in list(targets or [])[:MAX_CUSTOM_PING_TARGETS]:
+        try:
+            label, host = validate_ping_target(t["label"], t["host"])
+        except ValueError:
+            continue
+        lines.append(f':set pingTargetsName ($pingTargetsName, "{CUSTOM_PING_PREFIX}{label}")')
+        lines.append(f':set pingTargetsHost ($pingTargetsHost, "{host}")')
+    return "\n".join(lines) if lines else "# (no extra ping targets)"
 
 
 def detect_major_version(api):
@@ -311,7 +356,9 @@ def push_to_router(
 ):
     """
     router: dict with identity_name, mgmt_host, mgmt_port, admin_user,
-    admin_password, auth_token, wan_interface. Raises on any failure —
+    admin_password, auth_token, wan_interface, and optionally ping_targets
+    (list of {"label", "host"} -- the customer's extra ping targets, see
+    build_custom_ping_lines). Raises on any failure —
     caller decides how to report it (CLI print vs. web UI flash message).
 
     metrics_templates: {"v7": ..., "v6": ...} from load_templates() --
@@ -399,6 +446,7 @@ def push_to_router(
             '"PER_ROUTER_AUTH_TOKEN"': f'"{token}"',
             '"WAN_INTERFACE_PLACEHOLDER"': f'"{wan_interface}"',
             '"WAN_INTERFACE_BACKUP_PLACEHOLDER"': f'"{wan_interface_backup}"',
+            "# CUSTOM_PING_TARGETS_PLACEHOLDER": build_custom_ping_lines(router.get("ping_targets")),
         })
 
         # Version-split like metrics/baseline: v7's `:export show-sensitive`

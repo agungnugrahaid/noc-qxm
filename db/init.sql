@@ -374,6 +374,18 @@ CREATE TABLE IF NOT EXISTS router_flow_exporters (
 );
 CREATE INDEX IF NOT EXISTS idx_router_flow_exporters_router ON router_flow_exporters(router_id);
 
+-- Per-customer extra ping targets, reported as target_name 'custom:<label>'
+-- and excluded from every "internet" summary. See db/migrations/031.
+CREATE TABLE IF NOT EXISTS customer_ping_targets (
+    id          SERIAL PRIMARY KEY,
+    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    label       TEXT NOT NULL,
+    host        TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (customer_id, label),
+    UNIQUE (customer_id, host)
+);
+
 -- Seed a couple of pilot test rows for the CPE side so the ingestion API
 -- has something to authenticate against right away. Replace with your own
 -- customers/routers once the pilot is working.

@@ -104,6 +104,20 @@ def ensure_router_row(pg_conn, row, new_token):
     }
 
 
+def load_ping_targets(pg_conn, router_id):
+    """The router's customer's extra ping targets (Console > customer >
+    Extra Ping Targets) -- same list the Console deploy renders in."""
+    cur = pg_conn.cursor()
+    cur.execute(
+        "SELECT t.label, t.host FROM customer_ping_targets t "
+        "JOIN routers r ON r.customer_id = t.customer_id WHERE r.id = %s ORDER BY t.id",
+        (router_id,),
+    )
+    rows = [{"label": l, "host": h} for l, h in cur.fetchall()]
+    cur.close()
+    return rows
+
+
 def warn_if_identity_has_spaces(identity):
     """
     A RouterOS identity containing whitespace silently breaks per-router
@@ -137,6 +151,7 @@ def main():
             warn_if_identity_has_spaces(identity_name)
             try:
                 router = ensure_router_row(pg_conn, row, secrets.token_hex(24))
+                router["ping_targets"] = load_ping_targets(pg_conn, router["id"])
                 actual_identity, warnings = push_to_router(
                     router, INGEST_BASE_URL, metrics_templates, firmware_templates, SFTP_CONFIG, SYSLOG_CONFIG,
                     baseline_templates=baseline_templates, radius_config=RADIUS_CONFIG, gmedia_cidrs=GMEDIA_CIDRS,

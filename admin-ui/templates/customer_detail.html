@@ -437,6 +437,65 @@
     {% endif %}
   </div>
 
+  <!-- Extra ping targets (customer-requested). Rendered into every router's
+       metrics script on deploy; kept out of all "internet" summaries. -->
+  <div class="card" style="margin-bottom: 1.5rem;" id="ping-targets">
+    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--outline-variant); padding-bottom: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap; gap: 1rem;">
+      <h2 style="font-size: 1.25rem; margin: 0; display: flex; align-items: center;">
+        <i data-lucide="radar" style="width:18px; height:18px; display:inline-block; vertical-align:middle; margin-right:0.25rem; color:var(--primary);"></i>
+        Extra Ping Targets ({{ ping_targets|length }}/{{ max_ping_targets }})
+      </h2>
+    </div>
+
+    {% if request.query_params.get("ping_error") %}
+      <div class="info-notification warning" style="margin-bottom: 1rem; border-left: 4px solid var(--terracotta); background: #fee2e2; color: var(--terracotta);">
+        <strong>Not saved:</strong> {{ request.query_params.get("ping_error") }}
+      </div>
+    {% elif request.query_params.get("ping_saved") and routers %}
+      <div class="info-notification" style="margin-bottom: 1rem; border-left: 4px solid var(--primary);">
+        <strong>Saved.</strong> Redeploy this customer's router{{ "s" if routers|length > 1 }} to apply it &mdash; the change only reaches the router on deploy.
+      </div>
+    {% endif %}
+
+    <p style="font-size: 0.8rem; color: var(--on-surface-variant); margin: 0 0 0.75rem;">
+      Pinged every 5 minutes by each of this customer's routers, in addition to the 4 standard targets (Google/Cloudflare DNS, google.com, facebook.com).
+      Shown as their own chart in the portal and Grafana. Not used for outage detection or the report's average latency/loss, so an
+      on-net target can't hide an internet outage. IPv4 only. Takes effect after a redeploy.
+    </p>
+
+    <table style="width: 100%; margin-bottom: 0.75rem;">
+      <thead>
+        <tr><th>Label</th><th>IP address</th><th style="width:12%;"></th></tr>
+      </thead>
+      <tbody>
+        {% for t in ping_targets %}
+        <tr>
+          <td><code>{{ t.label }}</code></td>
+          <td>{{ t.host }}</td>
+          <td>
+            <form class="inline" method="post" action="/customers/{{ customer.id }}/ping-targets/{{ t.id }}/delete" onsubmit="return confirm('Remove ping target {{ t.label }}?');">
+              <button class="btn" type="submit" style="color:var(--terracotta); padding: 0.2rem 0.5rem;" title="Remove target">
+                <i data-lucide="trash-2" style="width:13px; height:13px;"></i>
+              </button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3" style="color: var(--on-surface-variant); font-style: italic;">Standard targets only.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if ping_targets|length < max_ping_targets %}
+    <form class="inline" method="post" action="/customers/{{ customer.id }}/ping-targets" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+      <input name="label" placeholder="Label, e.g. DNS-1" required maxlength="24" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" title="Letters, digits, . _ - (no spaces)" style="width: 170px; height: 36px; padding: 0 0.5rem; font-size: 0.85rem;">
+      <input name="host" placeholder="IPv4, e.g. 43.245.184.10" required style="width: 200px; height: 36px; padding: 0 0.5rem; font-size: 0.85rem;">
+      <button type="submit" class="btn" style="white-space: nowrap;">
+        <i data-lucide="plus" style="width:14px; height:14px;"></i> Add target
+      </button>
+    </form>
+    {% endif %}
+  </div>
+
   <!-- Connected Sites -->
   <div class="card">
     <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--outline-variant); padding-bottom: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap; gap: 1rem;">
