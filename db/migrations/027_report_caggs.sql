@@ -26,7 +26,7 @@
 
 -- Panel 105: path latency / jitter / loss, per router+target.
 CREATE MATERIALIZED VIEW IF NOT EXISTS path_metrics_5m
-WITH (timescaledb.continuous) AS
+WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS  -- see 033
 SELECT time_bucket('5 minutes', time) AS bucket,
        router_id, target_name,
        avg(rtt_avg_ms)     AS latency,
@@ -40,7 +40,7 @@ WITH NO DATA;
 -- collector from these component averages (a ratio of averages re-aggregates
 -- correctly; an average of ratios would not).
 CREATE MATERIALIZED VIEW IF NOT EXISTS router_metrics_5m
-WITH (timescaledb.continuous) AS
+WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS  -- see 033
 SELECT time_bucket('5 minutes', time) AS bucket,
        router_id,
        avg(cpu_load_pct)     AS cpu,
@@ -56,7 +56,7 @@ WITH NO DATA;
 -- averages are correctly weighted across sites in the collector (satisfaction
 -- keeps UniFi's -1 "unknown" here, matching the current panel-7 behaviour).
 CREATE MATERIALIZED VIEW IF NOT EXISTS wifi_quality_5m
-WITH (timescaledb.continuous) AS
+WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS  -- see 033
 SELECT time_bucket('5 minutes', time) AS bucket,
        site_id,
        sum(signal)           AS sig_sum,
