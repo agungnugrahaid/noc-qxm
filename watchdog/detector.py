@@ -108,6 +108,10 @@ def detect_router_unreachable(conn, now, since, gaps):
         SELECT r.id, r.customer_id, r.identity_name
         FROM routers r WHERE r.customer_id IS NOT NULL
     """)
+    open_since = {x["router_id"]: x["started_at"] for x in q(conn, """
+        SELECT router_id, min(started_at) AS started_at FROM incidents
+        WHERE kind = 'router_unreachable' AND ended_at IS NULL GROUP BY 1
+    """)}
     for r in routers:
         times = [x["time"] for x in q(conn, """
             SELECT time FROM router_metrics
@@ -115,6 +119,24 @@ def detect_router_unreachable(conn, now, since, gaps):
         """, (r["id"], since))]
         if not times:
             continue      # never reported in the window; not evidence of a new outage
+        # An outage longer than the window: when the router comes back, the
+        # last push before it went quiet is no longer in `times`, so the gap
+        # below can't see it and the open row would never close. Close it at
+        # the first push after it went quiet.
+        if r["id"] in open_since:
+            back = q(conn, """
+                SELECT min(time) AS t FROM router_metrics
+                WHERE router_id = %s AND time > %s
+            """, (r["id"], open_since[r["id"]]))[0]["t"]
+            if back is not None:
+                found.append({
+                    "customer_id": r["customer_id"], "router_id": r["id"],
+                    "kind": "router_unreachable", "severity": "outage",
+                    "started_at": open_since[r["id"]], "ended_at": back,
+                    "detail": {"router": r["identity_name"],
+                               "gap_seconds": int((back - open_since[r["id"]]).total_seconds())},
+                    "monitoring_gap": in_gap(gaps, open_since[r["id"]], back),
+                })
         # closed gaps between consecutive pushes
         for prev, nxt in zip(times, times[1:]):
             if nxt - prev > STALE_AFTER:
@@ -366,35 +388,55 @@ def detect_capacity(conn, now, since, gaps):
 
 # --- persistence -------------------------------------------------------------
 
-def upsert(conn, inc):
-    """Extend an already-open incident rather than starting a new one.
+def upsert(conn, inc, since):
+    """Extend the existing incident a detected run belongs to, else insert.
 
-    Without this a condition that outlives the lookback window generates a new
-    incident on EVERY pass: the detected run can only begin at the oldest
-    bucket still in the window, and that boundary slides forward each time. One
-    customer's permanently-full DHCP pool had produced 103 rows -- the same
-    problem, listed 103 times, all still open.
+    A detected run can only begin at the oldest bucket still in the lookback
+    window, and that boundary slides forward 5 minutes every pass. So any
+    incident whose true start has aged out of the window comes back each pass
+    with a NEW, later started_at -- a different natural key. Two shapes of that:
 
-    Matching an open incident with the same (customer, kind, router) and an
-    earlier-or-equal start also closes it correctly: when the condition finally
-    clears, the run comes back with an ended_at and lands on that same row,
-    preserving the true original start instead of the window edge.
+    * still open: one customer's permanently-full DHCP pool had produced 103
+      open rows (fixed by matching open incidents);
+    * closed: once the condition clears, its end stays in the window for another
+      LOOKBACK while the clipped start keeps sliding, so every pass inserted
+      another closed row sharing the same ended_at -- 50-70 copies per real
+      incident (customer 5's dhcp_full ended 2026-12-02 10:20 had 70). For an
+      `outage` kind that would count the same downtime many times over.
+
+    So match ANY incident (open or closed) of the same customer / kind / router
+    / pool / site / interface whose span overlaps the candidate. Runs are
+    built from consecutive flagged buckets and end at the first clear bucket,
+    so two genuinely separate occurrences never overlap and stay separate rows.
+    The matched row keeps its original start and takes the candidate's end.
     """
     cur = conn.cursor()
     cur.execute("""
-        SELECT id FROM incidents
+        SELECT id, started_at, monitoring_gap FROM incidents
         WHERE customer_id = %(customer_id)s AND kind = %(kind)s
           AND router_id IS NOT DISTINCT FROM %(router_id)s
-          AND ended_at IS NULL AND started_at <= %(started_at)s
+          -- one row per pool / site / interface: a customer with two AP sites
+          -- or two DHCP pools must not have them folded into one incident
+          AND detail->'pool'      IS NOT DISTINCT FROM %(d_pool)s::jsonb
+          AND detail->'site'      IS NOT DISTINCT FROM %(d_site)s::jsonb
+          AND detail->'interface' IS NOT DISTINCT FROM %(d_iface)s::jsonb
+          -- spans overlap (NULL ended_at = still open = +infinity)
+          AND (%(ended_at)s::timestamptz IS NULL OR started_at < %(ended_at)s)
+          AND (ended_at IS NULL OR ended_at > %(started_at)s)
         ORDER BY started_at LIMIT 1
-    """, inc)
-    open_row = cur.fetchone()
-    if open_row:
+    """, {**inc, **_discriminators(inc)})
+    row = cur.fetchone()
+    if row:
         cur.execute("""
             UPDATE incidents SET ended_at = %(ended_at)s, detail = %(detail)s,
                                  monitoring_gap = %(monitoring_gap)s, updated_at = now()
             WHERE id = %(id)s
-        """, {**inc, "detail": json.dumps(inc["detail"]), "id": open_row["id"]})
+        """, {**inc, "detail": json.dumps(inc["detail"]), "id": row["id"],
+              # The candidate can't see gap buckets from before the window;
+              # don't let an incident flagged as OUR gap flip back to counting
+              # against the customer just because its start aged out.
+              "monitoring_gap": inc["monitoring_gap"]
+                                or (row["monitoring_gap"] and row["started_at"] < since)})
         return False       # continuation, not a new incident
 
     cur.execute("""
@@ -412,6 +454,13 @@ def upsert(conn, inc):
     return cur.fetchone()["inserted"]
 
 
+def _discriminators(inc):
+    """The detail keys that tell two same-kind incidents of one customer apart."""
+    d = inc.get("detail") or {}
+    j = lambda k: json.dumps(d[k]) if k in d else None
+    return {"d_pool": j("pool"), "d_site": j("site"), "d_iface": j("interface")}
+
+
 def run_once(conn):
     now = datetime.now(timezone.utc)
     since = now - LOOKBACK
@@ -424,7 +473,7 @@ def run_once(conn):
     # Ascending: a run that ended must close the open row before a later run
     # is allowed to open a new one, or a flapping condition leaves an orphan.
     found.sort(key=lambda i: i["started_at"])
-    new = sum(1 for inc in found if upsert(conn, inc))
+    new = sum(1 for inc in found if upsert(conn, inc, since))
     conn.commit()
     open_now = q(conn, "SELECT count(*) AS n FROM incidents WHERE ended_at IS NULL")[0]["n"]
     flagged = sum(1 for inc in found if inc["monitoring_gap"])
