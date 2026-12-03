@@ -29,7 +29,7 @@ so nothing has to be renamed when docs are added.)
 
 **Start here**
 
-1. This README — what the stack is and how the pieces fit.
+1. This README — what the stack is and how the pieces fit. For agents/new maintainers: **[HANDOFF.md](HANDOFF.md)** — current state, open items, rules and gotchas.
 2. **[DEPLOY_NOW.md](DEPLOY_NOW.md)** — current, consolidated deploy walkthrough. Begin with `cp .env.example .env`, then follow it for DNS, Caddy domains, and bringing the stack up.
 
 **Set up / deploy**
